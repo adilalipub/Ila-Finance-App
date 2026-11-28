@@ -1,0 +1,796 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ila Mind Care — Finance Tracker</title>
+<meta name="theme-color" content="#5f8268">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Ila Finance">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<script src="https://cdn.tailwindcss.com"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
+<style>
+  :root{
+    --sage:#5f8268; --sage-dark:#476350; --sage-light:#e7efe6;
+    --cream:#faf7f1; --ink:#30352f; --ink-soft:#64705f;
+    --rose:#c15b56; --rose-light:#fbeceb;
+    --gold:#c9972f; --gold-light:#fbf1dd;
+    --line:#e3ded2;
+  }
+  *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body{ background:var(--cream); color:var(--ink); font-family:'Nunito',sans-serif; margin:0; padding:0; overflow-x:hidden; width:100%; }
+  .card{ background:#fff; border:1px solid var(--line); border-radius:18px; }
+  .btn-primary{ background:var(--sage); color:#fff; touch-action:manipulation; }
+  .btn-primary:hover{ background:var(--sage-dark); }
+  .btn-ghost{ background:#fff; color:var(--ink); border:1px solid var(--line); touch-action:manipulation; }
+  .btn-ghost:hover{ background:var(--sage-light); }
+  .tabs-wrap{ position:relative; }
+  .tabs-row{ display:flex; flex-wrap:nowrap; gap:2px; overflow-x:auto; -webkit-overflow-scrolling:touch; scrollbar-width:none; background:rgba(255,255,255,.65); border-radius:999px; padding:4px; }
+  .tabs-row::-webkit-scrollbar{ display:none; }
+  .tab-pill{ flex-shrink:0; white-space:nowrap; padding:10px 16px; border-radius:999px; font-size:13px; font-weight:700; color:var(--ink-soft); background:transparent; border:none; cursor:pointer; touch-action:manipulation; }
+  .tab-pill.active{ background:var(--sage); color:#fff; }
+  .linklike{ background:none; border:none; font:inherit; cursor:pointer; padding:0; }
+  input,select,textarea{ font-family:'Nunito',sans-serif; font-size:16px; }
+  input:focus,select:focus,textarea:focus{ outline:2px solid var(--sage); outline-offset:1px; }
+  ::-webkit-scrollbar{ height:8px; width:8px; }
+  .scrollx{ overflow-x:auto; -webkit-overflow-scrolling:touch; }
+  table{ min-width:560px; }
+  @media (max-width:480px){
+    .max-w-6xl{ padding-left:12px !important; padding-right:12px !important; }
+  }
+  .toast{ animation: slideup .25s ease-out; }
+  @keyframes slideup{ from{ transform:translateY(12px); opacity:0;} to{ transform:translateY(0); opacity:1;} }
+  .badge{ display:inline-block; padding:2px 10px; border-radius:999px; font-size:12px; font-weight:800; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+(function(){
+"use strict";
+
+/* ======= Google Sheets backend (same Apps Script deployment, same-origin now) ======= */
+var GAS_URL = "https://script.google.com/macros/s/AKfycbxYG-kOHqya8j_eUDusLszZqmdSpEDQyBQj3wing8JbAL5GwS1pnzT365MkrDP797sW/exec";
+var AUTO_REFRESH_MS = 20000;
+
+/* ---------------- constants ---------------- */
+var SESSION_TYPES = {
+  adult:      "Individual Counselling",
+  couple:     "Couple Therapy",
+  child:      "Child Counselling",
+  family:     "Family Counselling",
+  adolescent: "Adolescent Counselling",
+  behavioural:"Behavioural Therapy",
+  parental:   "Parental Training & Counselling"
+};
+var EXPENSE_CATS = {
+  ads:      "Ad Spend",
+  ta:       "TA (Travel Allowance)",
+  shoot:    "Shoot Expenses",
+  software: "Software & Subscriptions",
+  misc:     "Miscellaneous"
+};
+var CAT_COLORS = ["#5f8268","#c9972f","#c15b56","#5b7fa6","#8a6bbf","#3f9c8d","#b5853a"];
+
+/* ---------------- state ---------------- */
+var state = {
+  bookings:[], expenses:[], rates:{},
+  bookingsLoaded:false, expensesLoaded:false,
+  loading:false, lastError:null, lastSynced:null,
+  currentMonth: monthKey(new Date()),
+  charts:{}
+};
+
+/* ---------------- helpers ---------------- */
+function monthKey(d){ return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0"); }
+function monthLabel(key){
+  var parts = key.split("-").map(Number);
+  var d = new Date(parts[0], parts[1]-1, 1);
+  return d.toLocaleString("en-IN", {month:"long", year:"numeric"});
+}
+function txMonth(dateStr){ return (dateStr||"").slice(0,7); }
+function fmtMoney(n){
+  n = Number(n)||0;
+  return "₹" + Math.round(n).toLocaleString("en-IN");
+}
+function todayStr(){
+  var d = new Date();
+  return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0") + "-" + String(d.getDate()).padStart(2,"0");
+}
+function genId(prefix){ return prefix + "_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2,8); }
+function monthsBack(key, n){
+  var out = [];
+  var parts = key.split("-").map(Number);
+  for (var i=n-1; i>=0; i--){
+    var d = new Date(parts[0], parts[1]-1-i, 1);
+    out.push(monthKey(d));
+  }
+  return out;
+}
+function getLoggerName(){ try{ return localStorage.getItem("ila_logger_name") || ""; }catch(e){ return ""; } }
+function setLoggerName(v){ try{ localStorage.setItem("ila_logger_name", v||""); }catch(e){} }
+
+function h(tag, attrs, children){
+  attrs = attrs || {};
+  var el = document.createElement(tag);
+  Object.keys(attrs).forEach(function(k){
+    var v = attrs[k];
+    if (v === null || v === undefined || v === false) return;
+    if (k === "class") el.className = v;
+    else if (k.indexOf("on") === 0 && typeof v === "function") el.addEventListener(k.slice(2), v);
+    else if (k === "checked" || k === "selected" || k === "disabled") { if (v) el.setAttribute(k,""); }
+    else el.setAttribute(k, v);
+  });
+  children = children || [];
+  children = children.flat ? children.flat(Infinity) : flatten(children);
+  children.forEach(function(c){
+    if (c === null || c === undefined || c === false) return;
+    if (typeof c === "string" || typeof c === "number") el.appendChild(document.createTextNode(String(c)));
+    else el.appendChild(c);
+  });
+  return el;
+}
+function flatten(arr){
+  var out = [];
+  arr.forEach(function(x){ Array.isArray(x) ? out.push.apply(out, flatten(x)) : out.push(x); });
+  return out;
+}
+function clear(el){ while(el.firstChild) el.removeChild(el.firstChild); }
+
+function toast(msg, kind){
+  var holder = document.getElementById("toast-holder");
+  if (!holder) return;
+  var t = h("div", {class:"toast card px-4 py-3 shadow-lg mb-2 text-sm font-bold " + (kind==="error" ? "text-[var(--rose)]" : "text-[var(--sage-dark)]")}, [msg]);
+  holder.appendChild(t);
+  setTimeout(function(){ t.remove(); }, 3200);
+}
+
+/* ---------------- Google Sheets API ---------------- */
+function apiGet(){
+  return fetch(GAS_URL + "?action=data", {method:"GET"}).then(function(r){ return r.json(); });
+}
+function apiPost(payload){
+  return fetch(GAS_URL, {
+    method:"POST",
+    headers:{"Content-Type":"text/plain;charset=utf-8"},
+    body: JSON.stringify(payload)
+  }).then(function(r){ return r.json(); });
+}
+
+function loadAll(){
+  state.loading = true;
+  apiGet().then(function(res){
+    state.loading = false;
+    if (!res || res.ok === false){
+      state.lastError = (res && res.error) || "Unknown error";
+      state.bookingsLoaded = true; state.expensesLoaded = true;
+      renderCurrentView();
+      return;
+    }
+    state.bookings = (res.bookings||[]).map(function(b){ return Object.assign({}, b, {amount:Number(b.amount)||0}); });
+    state.expenses = (res.expenses||[]).map(function(e){ return Object.assign({}, e, {amount:Number(e.amount)||0}); });
+    state.rates = res.rates || {};
+    state.lastSynced = new Date();
+    state.lastError = null;
+    state.bookingsLoaded = true; state.expensesLoaded = true;
+    renderCurrentView();
+  }).catch(function(err){
+    state.loading = false;
+    state.lastError = "Couldn't reach the Google Sheet. Check your internet connection.";
+    state.bookingsLoaded = true; state.expensesLoaded = true;
+    renderCurrentView();
+  });
+}
+
+function addBooking(data){
+  var tempId = genId("tmp");
+  data = Object.assign({}, data, {loggedByName:getLoggerName()});
+  state.bookings = state.bookings.concat([Object.assign({id:tempId}, data)]);
+  renderCurrentView();
+  apiPost({action:"addBooking", data:data}).then(function(res){
+    if (!res || res.ok===false){ toast("Couldn't save to the sheet. Will retry on refresh.", "error"); return; }
+    var realId = res.result && res.result.id;
+    if (realId) state.bookings = state.bookings.map(function(b){ return b.id===tempId ? Object.assign({}, b, {id:realId}) : b; });
+    renderCurrentView();
+  }).catch(function(){ toast("Couldn't save — check your connection.", "error"); });
+}
+function updateBooking(id, data){
+  state.bookings = state.bookings.map(function(b){ return b.id===id ? Object.assign({}, b, data) : b; });
+  renderCurrentView();
+  apiPost({action:"updateBooking", id:id, data:data}).then(function(res){
+    if (!res || res.ok===false) toast("Couldn't sync the edit.", "error");
+  }).catch(function(){ toast("Couldn't sync the edit.", "error"); });
+}
+function deleteBooking(id){
+  state.bookings = state.bookings.filter(function(b){ return b.id!==id; });
+  renderCurrentView();
+  apiPost({action:"deleteBooking", id:id}).catch(function(){ toast("Couldn't delete on the server.", "error"); });
+}
+function addExpense(data){
+  var tempId = genId("tmp");
+  data = Object.assign({}, data, {loggedByName:getLoggerName()});
+  state.expenses = state.expenses.concat([Object.assign({id:tempId}, data)]);
+  renderCurrentView();
+  apiPost({action:"addExpense", data:data}).then(function(res){
+    if (!res || res.ok===false){ toast("Couldn't save to the sheet. Will retry on refresh.", "error"); return; }
+    var realId = res.result && res.result.id;
+    if (realId) state.expenses = state.expenses.map(function(x){ return x.id===tempId ? Object.assign({}, x, {id:realId}) : x; });
+    renderCurrentView();
+  }).catch(function(){ toast("Couldn't save — check your connection.", "error"); });
+}
+function updateExpense(id, data){
+  state.expenses = state.expenses.map(function(x){ return x.id===id ? Object.assign({}, x, data) : x; });
+  renderCurrentView();
+  apiPost({action:"updateExpense", id:id, data:data}).then(function(res){
+    if (!res || res.ok===false) toast("Couldn't sync the edit.", "error");
+  }).catch(function(){ toast("Couldn't sync the edit.", "error"); });
+}
+function deleteExpense(id){
+  state.expenses = state.expenses.filter(function(x){ return x.id!==id; });
+  renderCurrentView();
+  apiPost({action:"deleteExpense", id:id}).catch(function(){ toast("Couldn't delete on the server.", "error"); });
+}
+function saveRates(rates){
+  state.rates = rates;
+  renderCurrentView();
+  apiPost({action:"saveRates", data:rates}).then(function(res){
+    if (!res || res.ok===false) toast("Couldn't save rates.", "error");
+    else toast("Rates updated.");
+  }).catch(function(){ toast("Couldn't save rates — check your connection.", "error"); });
+}
+
+/* ---------------- shell ---------------- */
+var VIEWS = [
+  {key:"dashboard", label:"Dashboard"},
+  {key:"add-booking", label:"Booking"},
+  {key:"add-expense", label:"Expense"},
+  {key:"transactions", label:"Transactions"},
+  {key:"profit", label:"Profit"},
+  {key:"settings", label:"Settings"}
+];
+
+function renderShell(){
+  var root = document.getElementById("root");
+  clear(root);
+  root.appendChild(
+    h("div", {class:"min-h-screen"}, [
+      h("header", {class:"border-b", style:"background:var(--sage-light)"}, [
+        h("div", {class:"max-w-6xl mx-auto px-4 pt-4 pb-3"}, [
+          h("div", {class:"flex items-center justify-between gap-3 flex-wrap mb-3"}, [
+            h("div", {}, [
+              h("div", {class:"text-xl font-black", style:"color:var(--sage-dark)"}, ["Ila Mind Care"]),
+              h("div", {class:"text-xs font-bold", style:"color:var(--ink-soft)"}, ["Finance Tracker"])
+            ]),
+            h("div", {class:"flex items-center gap-2 flex-wrap justify-end"}, [
+              h("span", {id:"status-pill", class:"text-xs font-bold px-3 py-1.5 rounded-full whitespace-nowrap", style:"background:#fff; color:var(--sage-dark)"}, ["Connecting…"]),
+              h("button", {type:"button", class:"btn-ghost text-xs font-bold px-3 py-1.5 rounded-full", style:"background:#fff", onclick:function(){ loadAll(); }}, ["Refresh"])
+            ])
+          ]),
+          h("div", {class:"tabs-wrap"}, [
+            h("nav", {id:"tabs", class:"tabs-row"}, [])
+          ])
+        ])
+      ]),
+      h("main", {id:"view", class:"max-w-6xl mx-auto px-5 py-6"}, []),
+      h("div", {id:"toast-holder", class:"fixed bottom-4 right-4 z-50 w-72"}, []),
+      h("div", {id:"modal-holder"}, [])
+    ])
+  );
+  renderTabs();
+}
+
+function renderTabs(){
+  var tabs = document.getElementById("tabs");
+  if (!tabs) return;
+  clear(tabs);
+  var current = location.hash.replace("#","") || "dashboard";
+  VIEWS.forEach(function(v){
+    tabs.appendChild(h("button", {
+      type:"button",
+      onclick:function(){ location.hash = v.key; renderCurrentView(); },
+      class:"tab-pill" + (current===v.key ? " active" : "")
+    }, [v.label]));
+  });
+}
+
+function setStatus(){
+  var pill = document.getElementById("status-pill");
+  if (!pill) return;
+  if (state.lastError){
+    pill.textContent = "Sync error — tap Refresh";
+    pill.style.background = "var(--rose-light)"; pill.style.color = "var(--rose)";
+  } else if (!state.bookingsLoaded || !state.expensesLoaded){
+    pill.textContent = "Loading…";
+    pill.style.background = "var(--sage-light)"; pill.style.color = "var(--sage-dark)";
+  } else {
+    pill.textContent = "Synced " + (state.lastSynced ? state.lastSynced.toLocaleTimeString("en-IN", {hour:"2-digit", minute:"2-digit"}) : "");
+    pill.style.background = "var(--sage-light)"; pill.style.color = "var(--sage-dark)";
+  }
+}
+
+function renderCurrentView(){
+  var key = location.hash.replace("#","") || "dashboard";
+  renderTabs();
+  setStatus();
+  var view = document.getElementById("view");
+  if (!view) return;
+  clear(view);
+  try{
+    if (state.lastError && !state.bookings.length && !state.expenses.length){
+      view.appendChild(h("div", {class:"card p-6 mb-5"}, [
+        h("div", {class:"font-black mb-1", style:"color:var(--rose)"}, ["Couldn't load data"]),
+        h("div", {class:"text-sm", style:"color:var(--ink-soft)"}, [state.lastError]),
+        h("button", {type:"button", class:"btn-primary px-4 py-2 rounded-lg font-bold mt-3", onclick:function(){ loadAll(); }}, ["Try again"])
+      ]));
+    }
+    if (key === "dashboard") renderDashboard(view);
+    else if (key === "add-booking") renderAddBooking(view);
+    else if (key === "add-expense") renderAddExpense(view);
+    else if (key === "transactions") renderTransactions(view);
+    else if (key === "profit") renderProfit(view);
+    else if (key === "settings") renderSettings(view);
+    else renderDashboard(view);
+  }catch(err){
+    clear(view);
+    view.appendChild(h("div", {class:"card p-6"}, [
+      h("div", {class:"font-black mb-2"}, ["Something went wrong showing this page."]),
+      h("div", {class:"text-xs", style:"color:var(--ink-soft)"}, [String(err && err.message ? err.message : err)])
+    ]));
+  }
+}
+
+/* ---------------- dashboard ---------------- */
+function allMonths(){
+  var set = {};
+  state.bookings.concat(state.expenses).forEach(function(t){ set[txMonth(t.date)] = true; });
+  set[state.currentMonth] = true;
+  set[monthKey(new Date())] = true;
+  return Object.keys(set).sort().reverse();
+}
+
+function renderDashboard(view){
+  var months = allMonths();
+  var mb = state.bookings.filter(function(b){ return txMonth(b.date)===state.currentMonth; });
+  var me = state.expenses.filter(function(e){ return txMonth(e.date)===state.currentMonth; });
+  var totalIncome = mb.reduce(function(s,b){ return s+Number(b.amount||0); }, 0);
+  var totalExpense = me.reduce(function(s,e){ return s+Number(e.amount||0); }, 0);
+  var net = totalIncome - totalExpense;
+  var pending = mb.filter(function(b){ return b.paymentStatus==="pending"; });
+  var pendingAmt = pending.reduce(function(s,b){ return s+Number(b.amount||0); }, 0);
+
+  var monthSelect = h("select", {class:"card px-3 py-2 text-sm font-bold", onchange:function(e){ state.currentMonth = e.target.value; renderCurrentView(); }},
+    months.map(function(m){ return h("option", {value:m, selected: m===state.currentMonth}, [monthLabel(m)]); })
+  );
+
+  view.appendChild(h("div", {class:"flex items-center justify-between flex-wrap gap-3 mb-5"}, [
+    h("h1", {class:"text-xl font-black"}, ["Monthly Review"]),
+    monthSelect
+  ]));
+
+  view.appendChild(h("div", {class:"grid grid-cols-2 md:grid-cols-4 gap-4 mb-6"}, [
+    statCard("Income", fmtMoney(totalIncome), mb.length + " booking" + (mb.length===1?"":"s"), "var(--sage-dark)"),
+    statCard("Expenses", fmtMoney(totalExpense), me.length + " entr" + (me.length===1?"y":"ies"), "var(--rose)"),
+    statCard("Net", fmtMoney(net), net>=0 ? "Profit" : "Loss", net>=0 ? "var(--sage-dark)" : "var(--rose)"),
+    statCard("Pending Payments", fmtMoney(pendingAmt), pending.length + " booking" + (pending.length===1?"":"s"), "var(--gold)")
+  ]));
+
+  var chartsRow = h("div", {class:"grid md:grid-cols-2 gap-4 mb-6"}, [
+    chartCard("Income by Session Type", "chart-income-type"),
+    chartCard("Expenses by Category", "chart-expense-cat")
+  ]);
+  view.appendChild(chartsRow);
+  view.appendChild(chartCard("Last 6 Months — Income vs Expenses", "chart-trend", true));
+
+  view.appendChild(h("div", {class:"flex items-center justify-between mt-6 mb-3"}, [
+    h("h2", {class:"text-lg font-black"}, ["Recent in " + monthLabel(state.currentMonth)]),
+    h("button", {type:"button", class:"linklike text-sm font-bold", style:"color:var(--sage-dark)", onclick:function(){ location.hash = "transactions"; renderCurrentView(); }}, ["View all →"])
+  ]));
+  var all = mb.map(function(b){ return Object.assign({_type:"income"}, b); })
+    .concat(me.map(function(e){ return Object.assign({_type:"expense"}, e); }))
+    .sort(function(a,b){ return (b.loggedAt||"").localeCompare(a.loggedAt||""); })
+    .slice(0,8);
+  view.appendChild(txTable(all, false));
+
+  if (!state.bookingsLoaded || !state.expensesLoaded){
+    view.appendChild(h("p", {class:"text-sm mt-4", style:"color:var(--ink-soft)"}, ["Loading saved data…"]));
+  }
+
+  drawCharts(mb, me);
+}
+
+function statCard(label, value, sub, color){
+  return h("div", {class:"card p-4"}, [
+    h("div", {class:"text-xs font-bold uppercase tracking-wide", style:"color:var(--ink-soft)"}, [label]),
+    h("div", {class:"text-2xl font-black mt-1", style:"color:"+color}, [value]),
+    h("div", {class:"text-xs mt-1", style:"color:var(--ink-soft)"}, [sub])
+  ]);
+}
+function chartCard(title, canvasId, full){
+  return h("div", {class:"card p-4" + (full?" mt-4":"")}, [
+    h("div", {class:"text-sm font-black mb-2"}, [title]),
+    h("div", {style:"position:relative; height:260px;"}, [ h("canvas", {id:canvasId}) ])
+  ]);
+}
+
+function drawCharts(mb, me){
+  if (typeof Chart === "undefined") return;
+  Object.keys(state.charts).forEach(function(k){ try{ state.charts[k].destroy(); }catch(e){} });
+  state.charts = {};
+
+  var incByType = {};
+  mb.forEach(function(b){ incByType[b.sessionType] = (incByType[b.sessionType]||0) + Number(b.amount||0); });
+  var incLabels = Object.keys(incByType).filter(function(k){ return incByType[k] > 0; });
+  var incEl = document.getElementById("chart-income-type");
+  if (incEl){
+    state.charts.income = new Chart(incEl, {
+      type:"doughnut",
+      data:{ labels: incLabels.map(function(k){ return SESSION_TYPES[k]||k; }),
+             datasets:[{ data: incLabels.map(function(k){ return incByType[k]; }), backgroundColor: CAT_COLORS }] },
+      options:{ plugins:{ legend:{ position:"bottom", labels:{ boxWidth:12, font:{size:11} } } }, maintainAspectRatio:false }
+    });
+  }
+
+  var expByCat = {};
+  me.forEach(function(e){ expByCat[e.category] = (expByCat[e.category]||0) + Number(e.amount||0); });
+  var expLabels = Object.keys(expByCat).filter(function(k){ return expByCat[k] > 0; });
+  var expEl = document.getElementById("chart-expense-cat");
+  if (expEl){
+    state.charts.expense = new Chart(expEl, {
+      type:"doughnut",
+      data:{ labels: expLabels.map(function(k){ return EXPENSE_CATS[k]||k; }),
+             datasets:[{ data: expLabels.map(function(k){ return expByCat[k]; }), backgroundColor: CAT_COLORS }] },
+      options:{ plugins:{ legend:{ position:"bottom", labels:{ boxWidth:12, font:{size:11} } } }, maintainAspectRatio:false }
+    });
+  }
+
+  var months = monthsBack(state.currentMonth, 6);
+  var incSeries = months.map(function(m){ return state.bookings.filter(function(b){ return txMonth(b.date)===m; }).reduce(function(s,b){ return s+Number(b.amount||0); },0); });
+  var expSeries = months.map(function(m){ return state.expenses.filter(function(e){ return txMonth(e.date)===m; }).reduce(function(s,e){ return s+Number(e.amount||0); },0); });
+  var netSeries = months.map(function(m,i){ return incSeries[i]-expSeries[i]; });
+  var trendEl = document.getElementById("chart-trend");
+  if (trendEl){
+    state.charts.trend = new Chart(trendEl, {
+      data:{
+        labels: months.map(function(m){ return monthLabel(m).replace(" "," '").replace("'20","'"); }),
+        datasets:[
+          { type:"bar", label:"Income", data:incSeries, backgroundColor:"#5f8268" },
+          { type:"bar", label:"Expenses", data:expSeries, backgroundColor:"#c15b56" },
+          { type:"line", label:"Net", data:netSeries, borderColor:"#c9972f", borderWidth:3, tension:0.3, pointRadius:3 }
+        ]
+      },
+      options:{ maintainAspectRatio:false, plugins:{ legend:{ position:"bottom", labels:{boxWidth:12, font:{size:11}} } }, scales:{ y:{ ticks:{ callback:function(v){ return "₹"+v; } } } } }
+    });
+  }
+}
+
+/* ---------------- transactions table (shared) ---------------- */
+function txTable(rows, showEdit){
+  if (!rows.length){
+    return h("div", {class:"card p-6 text-center text-sm", style:"color:var(--ink-soft)"}, ["No entries yet."]);
+  }
+  var table = h("table", {class:"w-full text-sm"}, [
+    h("thead", {}, [
+      h("tr", {class:"text-left", style:"color:var(--ink-soft)"}, [
+        h("th", {class:"py-2 pr-3"}, ["Date"]),
+        h("th", {class:"py-2 pr-3"}, ["Type"]),
+        h("th", {class:"py-2 pr-3"}, ["Name"]),
+        h("th", {class:"py-2 pr-3"}, ["Details"]),
+        h("th", {class:"py-2 pr-3"}, ["Amount"]),
+        h("th", {class:"py-2 pr-3"}, [""])
+      ])
+    ])
+  ]);
+  var tbody = h("tbody", {}, []);
+  rows.forEach(function(r){
+    var isIncome = r._type === "income";
+    var detail = isIncome
+      ? (SESSION_TYPES[r.sessionType]||r.sessionType) + (r.notes ? " — " + r.notes : "") + (r.paymentStatus==="pending" ? " (pending)" : "")
+      : (EXPENSE_CATS[r.category]||r.category) + (r.description ? " — " + r.description : "");
+    var actions = h("div", {class:"flex gap-2 justify-end"}, []);
+    if (showEdit){
+      actions.appendChild(h("button", {type:"button", class:"text-xs font-bold", style:"color:var(--sage-dark)", onclick:function(){ openEditModal(r, isIncome); }}, ["Edit"]));
+      actions.appendChild(h("button", {type:"button", class:"text-xs font-bold", style:"color:var(--rose)", onclick:function(){ openDeleteModal(r, isIncome); }}, ["Delete"]));
+    }
+    tbody.appendChild(h("tr", {class:"border-t", style:"border-color:var(--line)"}, [
+      h("td", {class:"py-2 pr-3 whitespace-nowrap"}, [r.date||""]),
+      h("td", {class:"py-2 pr-3"}, [ h("span", {class:"badge", style: isIncome ? "background:var(--sage-light); color:var(--sage-dark)" : "background:var(--rose-light); color:var(--rose)"}, [isIncome?"Income":"Expense"]) ]),
+      h("td", {class:"py-2 pr-3"}, [isIncome ? (r.name||"—") : "—"]),
+      h("td", {class:"py-2 pr-3"}, [detail]),
+      h("td", {class:"py-2 pr-3 font-bold whitespace-nowrap"}, [fmtMoney(r.amount)]),
+      h("td", {class:"py-2"}, [actions])
+    ]));
+  });
+  table.appendChild(tbody);
+  return h("div", {class:"card p-4 scrollx"}, [table]);
+}
+
+/* ---------------- transactions view ---------------- */
+function renderTransactions(view){
+  var months = allMonths();
+  var filterMonth = state.currentMonth;
+  var filterType = "all";
+
+  var monthSel = h("select", {class:"card px-3 py-2 text-sm font-bold flex-1 sm:flex-none min-w-[130px]", onchange:function(e){ filterMonth = e.target.value; refresh(); }},
+    [h("option", {value:"all"}, ["All months"])].concat(months.map(function(m){ return h("option", {value:m, selected:m===filterMonth}, [monthLabel(m)]); }))
+  );
+  var typeSel = h("select", {class:"card px-3 py-2 text-sm font-bold flex-1 sm:flex-none min-w-[150px]", onchange:function(e){ filterType = e.target.value; refresh(); }}, [
+    h("option", {value:"all"}, ["Income & Expenses"]),
+    h("option", {value:"income"}, ["Income only"]),
+    h("option", {value:"expense"}, ["Expenses only"])
+  ]);
+  var exportBtn = h("button", {type:"button", class:"btn-ghost px-3 py-2 rounded-lg text-sm font-bold w-full sm:w-auto", onclick:function(){ exportCsv(filterMonth, filterType); }}, ["Export CSV"]);
+
+  var header = h("div", {class:"flex items-center justify-between flex-wrap gap-3 mb-5"}, [
+    h("h1", {class:"text-xl font-black"}, ["Transactions"]),
+    h("div", {class:"flex gap-2 flex-wrap w-full sm:w-auto"}, [monthSel, typeSel, exportBtn])
+  ]);
+  view.appendChild(header);
+  var tableHolder = h("div", {}, []);
+  view.appendChild(tableHolder);
+
+  function refresh(){
+    clear(tableHolder);
+    var rows = state.bookings.map(function(b){ return Object.assign({_type:"income"}, b); })
+      .concat(state.expenses.map(function(e){ return Object.assign({_type:"expense"}, e); }));
+    if (filterMonth !== "all") rows = rows.filter(function(r){ return txMonth(r.date)===filterMonth; });
+    if (filterType !== "all") rows = rows.filter(function(r){ return r._type===filterType; });
+    rows.sort(function(a,b){ return (b.date||"").localeCompare(a.date||"") || (b.loggedAt||"").localeCompare(a.loggedAt||""); });
+    tableHolder.appendChild(txTable(rows, true));
+  }
+  refresh();
+}
+
+function exportCsv(filterMonth, filterType){
+  var rows = state.bookings.map(function(b){ return Object.assign({_type:"income"}, b); })
+    .concat(state.expenses.map(function(e){ return Object.assign({_type:"expense"}, e); }));
+  if (filterMonth !== "all") rows = rows.filter(function(r){ return txMonth(r.date)===filterMonth; });
+  if (filterType !== "all") rows = rows.filter(function(r){ return r._type===filterType; });
+  rows.sort(function(a,b){ return (a.date||"").localeCompare(b.date||""); });
+  var lines = ["Date,Type,Name,Category/Session,Detail,Amount,Payment Status"];
+  rows.forEach(function(r){
+    var cat = r._type==="income" ? (SESSION_TYPES[r.sessionType]||r.sessionType) : (EXPENSE_CATS[r.category]||r.category);
+    var name = (r._type==="income" ? (r.name||"") : "").replace(/"/g,'""');
+    var detail = (r._type==="income" ? (r.notes||"") : (r.description||"")).replace(/"/g,'""');
+    lines.push([r.date, r._type, '"'+name+'"', cat, '"'+detail+'"', r.amount, r.paymentStatus||""].join(","));
+  });
+  var splitBookings = state.bookings.filter(function(b){ return filterMonth==="all" || txMonth(b.date)===filterMonth; });
+  var splitExpenses = state.expenses.filter(function(e){ return filterMonth==="all" || txMonth(e.date)===filterMonth; });
+  var paidIncomeTotal = splitBookings.filter(function(b){ return b.paymentStatus==="paid"; }).reduce(function(s,b){ return s+Number(b.amount||0); },0);
+  var expenseTotal = splitExpenses.reduce(function(s,e){ return s+Number(e.amount||0); },0);
+  var netForSplit = paidIncomeTotal - expenseTotal;
+  lines.push("");
+  lines.push("Profit Split Summary (paid bookings only)");
+  lines.push("Paid Income," + paidIncomeTotal);
+  lines.push("Total Expenses," + expenseTotal);
+  lines.push("Net," + netForSplit);
+  lines.push("Adil (60%)," + Math.round(netForSplit*0.6));
+  lines.push("Adhila (40%)," + Math.round(netForSplit*0.4));
+  var csv = lines.join("\n");
+  var filename = "ila-finance-" + (filterMonth==="all"?"all":filterMonth) + ".csv";
+  try{
+    var blob = new Blob([csv], {type:"text/csv;charset=utf-8"});
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url; a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 4000);
+    toast("Export started — check your downloads.");
+  }catch(e){ toast("Couldn't export on this device.", "error"); }
+}
+
+/* ---------------- add booking / expense ---------------- */
+function renderAddBooking(view){
+  view.appendChild(h("h1", {class:"text-xl font-black mb-5"}, ["Booking"]));
+  var nameInput = h("input", {type:"text", class:"card px-3 py-2 w-full", placeholder:"Client name"});
+  var dateInput = h("input", {type:"date", value:todayStr(), class:"card px-3 py-2 w-full"});
+  var amountInput = h("input", {type:"number", min:"0", step:"1", class:"card px-3 py-2 w-full", placeholder:"Amount"});
+  var statusSelect = h("select", {class:"card px-3 py-2 w-full"}, [
+    h("option", {value:"paid"}, ["Paid"]),
+    h("option", {value:"pending"}, ["Pending"])
+  ]);
+  var notesInput = h("input", {type:"text", class:"card px-3 py-2 w-full", placeholder:"Optional note"});
+
+  var typeSelect = h("select", {class:"card px-3 py-2 w-full", onchange:function(e){
+    if (state.rates[e.target.value]) amountInput.value = state.rates[e.target.value];
+  }}, Object.keys(SESSION_TYPES).map(function(k){ return h("option", {value:k}, [SESSION_TYPES[k]]); }));
+  if (state.rates[typeSelect.value]) amountInput.value = state.rates[typeSelect.value];
+
+  var form = h("div", {class:"card p-6 max-w-xl space-y-4"}, [
+    field("Client Name", nameInput),
+    field("Date", dateInput),
+    field("Type", typeSelect),
+    field("Amount (₹)", amountInput),
+    field("Payment Status", statusSelect),
+    field("Note (optional)", notesInput),
+    h("button", {type:"button", class:"btn-primary px-5 py-2.5 rounded-lg font-bold w-full sm:w-auto", onclick:function(){
+      if (!dateInput.value || !amountInput.value || Number(amountInput.value) <= 0){ toast("Please enter a date and a valid amount.", "error"); return; }
+      addBooking({ name:nameInput.value||"", date:dateInput.value, sessionType:typeSelect.value, amount:Number(amountInput.value), paymentStatus:statusSelect.value, notes:notesInput.value||"" });
+      toast("Booking added.");
+      location.hash = "#dashboard";
+    }}, ["Save Booking"])
+  ]);
+  view.appendChild(form);
+}
+function renderAddExpense(view){
+  view.appendChild(h("h1", {class:"text-xl font-black mb-5"}, ["Expense"]));
+  var dateInput = h("input", {type:"date", value:todayStr(), class:"card px-3 py-2 w-full"});
+  var catSelect = h("select", {class:"card px-3 py-2 w-full"}, Object.keys(EXPENSE_CATS).map(function(k){ return h("option", {value:k}, [EXPENSE_CATS[k]]); }));
+  var amountInput = h("input", {type:"number", min:"0", step:"1", class:"card px-3 py-2 w-full", placeholder:"Amount"});
+  var descInput = h("input", {type:"text", class:"card px-3 py-2 w-full", placeholder:"What was this for?"});
+
+  var form = h("div", {class:"card p-6 max-w-xl space-y-4"}, [
+    field("Date", dateInput),
+    field("Category", catSelect),
+    field("Amount (₹)", amountInput),
+    field("Description", descInput),
+    h("button", {type:"button", class:"btn-primary px-5 py-2.5 rounded-lg font-bold w-full sm:w-auto", onclick:function(){
+      if (!dateInput.value || !amountInput.value || Number(amountInput.value) <= 0){ toast("Please enter a date and a valid amount.", "error"); return; }
+      addExpense({ date:dateInput.value, category:catSelect.value, amount:Number(amountInput.value), description:descInput.value||"" });
+      toast("Expense added.");
+      location.hash = "#dashboard";
+    }}, ["Save Expense"])
+  ]);
+  view.appendChild(form);
+}
+function field(label, input){
+  return h("div", {}, [ h("label", {class:"block text-xs font-bold mb-1", style:"color:var(--ink-soft)"}, [label]), input ]);
+}
+
+/* ---------------- profit split ---------------- */
+function renderProfit(view){
+  var months = allMonths();
+  var mb = state.bookings.filter(function(b){ return txMonth(b.date)===state.currentMonth; });
+  var me = state.expenses.filter(function(e){ return txMonth(e.date)===state.currentMonth; });
+  var totalExpense = me.reduce(function(s,e){ return s+Number(e.amount||0); }, 0);
+  var paidIncome = mb.filter(function(b){ return b.paymentStatus==="paid"; }).reduce(function(s,b){ return s+Number(b.amount||0); }, 0);
+  var splitNet = paidIncome - totalExpense;
+  var adilShare = splitNet * 0.6;
+  var adhilaShare = splitNet * 0.4;
+
+  var monthSelect = h("select", {class:"card px-3 py-2 text-sm font-bold", onchange:function(e){ state.currentMonth = e.target.value; renderCurrentView(); }},
+    months.map(function(m){ return h("option", {value:m, selected: m===state.currentMonth}, [monthLabel(m)]); })
+  );
+
+  view.appendChild(h("div", {class:"flex items-center justify-between flex-wrap gap-3 mb-3"}, [
+    h("h1", {class:"text-xl font-black"}, ["Profit Split"]),
+    monthSelect
+  ]));
+  view.appendChild(h("p", {class:"text-sm mb-5", style:"color:var(--ink-soft)"}, ["Adil 60% / Adhila 40%, based on paid bookings only minus all expenses for " + monthLabel(state.currentMonth) + "."]));
+  view.appendChild(h("div", {class:"grid grid-cols-1 sm:grid-cols-3 gap-4"}, [
+    statCard("Net (paid only)", fmtMoney(splitNet), splitNet>=0 ? "To split" : "Shared loss", splitNet>=0 ? "var(--sage-dark)" : "var(--rose)"),
+    statCard("Adil (60%)", fmtMoney(adilShare), splitNet>=0 ? "Share of profit" : "Share of loss", splitNet>=0 ? "var(--sage-dark)" : "var(--rose)"),
+    statCard("Adhila (40%)", fmtMoney(adhilaShare), splitNet>=0 ? "Share of profit" : "Share of loss", splitNet>=0 ? "var(--sage-dark)" : "var(--rose)")
+  ]));
+  if (paidIncome === 0 && totalExpense === 0){
+    view.appendChild(h("p", {class:"text-sm mt-4", style:"color:var(--ink-soft)"}, ["No paid bookings or expenses logged for this month yet."]));
+  }
+}
+
+/* ---------------- settings ---------------- */
+function renderSettings(view){
+  view.appendChild(h("h1", {class:"text-xl font-black mb-5"}, ["Settings"]));
+
+  var nameInput = h("input", {type:"text", class:"card px-3 py-2 w-full", value:getLoggerName(), placeholder:"e.g. Adil"});
+  view.appendChild(h("div", {class:"card p-6 max-w-xl space-y-3 mb-5"}, [
+    h("div", {class:"font-black mb-1"}, ["Your Name"]),
+    h("p", {class:"text-xs mb-2", style:"color:var(--ink-soft)"}, ["Saved on this device only, tagged on entries you add so the team knows who logged what."]),
+    field("Your Name", nameInput),
+    h("button", {type:"button", class:"btn-primary px-5 py-2.5 rounded-lg font-bold w-full sm:w-auto", onclick:function(){ setLoggerName(nameInput.value||""); toast("Saved."); }}, ["Save Name"])
+  ]));
+
+  var rateInputs = {};
+  var rateFields = Object.keys(SESSION_TYPES).map(function(k){
+    var inp = h("input", {type:"number", min:"0", step:"1", class:"card px-3 py-2 w-full", value: state.rates[k]||"", placeholder:"₹ per session"});
+    rateInputs[k] = inp;
+    return field(SESSION_TYPES[k], inp);
+  });
+  var rateCard = h("div", {class:"card p-6 max-w-xl space-y-4"}, [
+    h("div", {class:"font-black mb-1"}, ["Default Session Rates"]),
+    h("p", {class:"text-xs mb-3", style:"color:var(--ink-soft)"}, ["Used to pre-fill the amount when adding a booking. You can still override the amount per booking."])
+  ].concat(rateFields).concat([
+    h("button", {type:"button", class:"btn-primary px-5 py-2.5 rounded-lg font-bold w-full sm:w-auto", onclick:function(){
+      var rates = {};
+      Object.keys(rateInputs).forEach(function(k){ rates[k] = Number(rateInputs[k].value)||0; });
+      saveRates(rates);
+    }}, ["Save Rates"])
+  ]));
+  view.appendChild(rateCard);
+
+  view.appendChild(h("div", {class:"card p-6 max-w-xl mt-5"}, [
+    h("div", {class:"font-black mb-2"}, ["Sharing"]),
+    h("p", {class:"text-sm", style:"color:var(--ink-soft)"}, [
+      "This app is hosted on your Google Apps Script link — just share that same web address with Adhila and staff and bookmark it on your phone's home screen. Everyone who opens it sees the same live data. Data syncs automatically every 20 seconds, or tap Refresh at the top any time."
+    ])
+  ]));
+}
+
+/* ---------------- edit / delete modals ---------------- */
+function openModal(content){
+  var holder = document.getElementById("modal-holder");
+  clear(holder);
+  holder.appendChild(h("div", {class:"fixed inset-0 z-40 flex items-center justify-center p-4", style:"background:rgba(0,0,0,.35)", onclick:function(e){ if (e.target===e.currentTarget) clear(holder); }}, [
+    h("div", {class:"card p-6 w-full max-w-md", style:"max-height:85vh; overflow-y:auto;"}, [content])
+  ]));
+}
+function closeModal(){ clear(document.getElementById("modal-holder")); }
+
+function openDeleteModal(row, isIncome){
+  openModal(h("div", {}, [
+    h("div", {class:"font-black mb-2"}, ["Delete this entry?"]),
+    h("p", {class:"text-sm mb-5", style:"color:var(--ink-soft)"}, ["This can't be undone."]),
+    h("div", {class:"flex gap-3 justify-end"}, [
+      h("button", {type:"button", class:"btn-ghost px-4 py-2 rounded-lg font-bold", onclick:closeModal}, ["Cancel"]),
+      h("button", {type:"button", class:"px-4 py-2 rounded-lg font-bold text-white", style:"background:var(--rose)", onclick:function(){
+        isIncome ? deleteBooking(row.id) : deleteExpense(row.id);
+        closeModal(); toast("Entry deleted.");
+      }}, ["Delete"])
+    ])
+  ]));
+}
+function openEditModal(row, isIncome){
+  var dateInput = h("input", {type:"date", value:row.date, class:"card px-3 py-2 w-full"});
+  var amountInput = h("input", {type:"number", min:"0", step:"1", class:"card px-3 py-2 w-full", value:row.amount});
+  var fields, saveBtn;
+  if (isIncome){
+    var nameInputEdit = h("input", {type:"text", class:"card px-3 py-2 w-full", value:row.name||""});
+    var typeSelect = h("select", {class:"card px-3 py-2 w-full"}, Object.keys(SESSION_TYPES).map(function(k){ return h("option", {value:k, selected:k===row.sessionType}, [SESSION_TYPES[k]]); }));
+    var statusSelect = h("select", {class:"card px-3 py-2 w-full"}, [
+      h("option", {value:"paid", selected:row.paymentStatus==="paid"}, ["Paid"]),
+      h("option", {value:"pending", selected:row.paymentStatus==="pending"}, ["Pending"])
+    ]);
+    var notesInput = h("input", {type:"text", class:"card px-3 py-2 w-full", value:row.notes||""});
+    fields = [field("Client Name", nameInputEdit), field("Date", dateInput), field("Session Type", typeSelect), field("Amount", amountInput), field("Payment Status", statusSelect), field("Note", notesInput)];
+    saveBtn = h("button", {type:"button", class:"btn-primary px-4 py-2 rounded-lg font-bold", onclick:function(){
+      updateBooking(row.id, { name:nameInputEdit.value||"", date:dateInput.value, sessionType:typeSelect.value, amount:Number(amountInput.value)||0, paymentStatus:statusSelect.value, notes:notesInput.value||"" });
+      closeModal(); toast("Booking updated.");
+    }}, ["Save"]);
+  } else {
+    var catSelect = h("select", {class:"card px-3 py-2 w-full"}, Object.keys(EXPENSE_CATS).map(function(k){ return h("option", {value:k, selected:k===row.category}, [EXPENSE_CATS[k]]); }));
+    var descInput = h("input", {type:"text", class:"card px-3 py-2 w-full", value:row.description||""});
+    fields = [field("Date", dateInput), field("Category", catSelect), field("Amount", amountInput), field("Description", descInput)];
+    saveBtn = h("button", {type:"button", class:"btn-primary px-4 py-2 rounded-lg font-bold", onclick:function(){
+      updateExpense(row.id, { date:dateInput.value, category:catSelect.value, amount:Number(amountInput.value)||0, description:descInput.value||"" });
+      closeModal(); toast("Expense updated.");
+    }}, ["Save"]);
+  }
+  openModal(h("div", {class:"space-y-4"}, [
+    h("div", {class:"font-black"}, ["Edit Entry"])
+  ].concat(fields).concat([
+    h("div", {class:"flex gap-3 justify-end pt-2"}, [ h("button", {type:"button", class:"btn-ghost px-4 py-2 rounded-lg font-bold", onclick:closeModal}, ["Cancel"]), saveBtn ])
+  ])));
+}
+
+/* ---------------- init ---------------- */
+function route(){ renderCurrentView(); }
+
+function init(){
+  renderShell();
+  renderCurrentView();
+  window.addEventListener("hashchange", route);
+  loadAll();
+  setInterval(loadAll, AUTO_REFRESH_MS);
+}
+
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
+else init();
+
+if ("serviceWorker" in navigator){
+  window.addEventListener("load", function(){
+    navigator.serviceWorker.register("sw.js").catch(function(){});
+  });
+}
+
+})();
+</script>
+</body>
+</html>
