@@ -59,7 +59,7 @@
 
 /* ======= Google Sheets backend (same Apps Script deployment, same-origin now) ======= */
 var GAS_URL = "https://script.google.com/macros/s/AKfycbxYG-kOHqya8j_eUDusLszZqmdSpEDQyBQj3wing8JbAL5GwS1pnzT365MkrDP797sW/exec";
-var AUTO_REFRESH_MS = 20000;
+var AUTO_REFRESH_MS = 45000;
 
 /* ---------------- constants ---------------- */
 var SESSION_TYPES = {
@@ -79,6 +79,16 @@ var EXPENSE_CATS = {
   misc:     "Miscellaneous"
 };
 var CAT_COLORS = ["#5f8268","#c9972f","#c15b56","#5b7fa6","#8a6bbf","#3f9c8d","#b5853a"];
+
+/* Session types are editable from Settings (added to / removed from state.rates).
+   SESSION_TYPES above only supplies friendly labels for the original built-in
+   keys so old bookings keep showing nicely — it's no longer the source of
+   truth for which types are offered. */
+function activeSessionTypeKeys(){
+  var keys = Object.keys(state.rates||{});
+  return keys.length ? keys : Object.keys(SESSION_TYPES);
+}
+function sessionTypeLabel(k){ return SESSION_TYPES[k] || k; }
 
 /* ---------------- state ---------------- */
 var state = {
@@ -165,7 +175,17 @@ function apiPost(payload){
   }).then(function(r){ return r.json(); });
 }
 
-function loadAll(){
+function isUserEntering(){
+  var key = location.hash.replace("#","") || "dashboard";
+  if (key === "add-booking" || key === "add-expense") return true;
+  var holder = document.getElementById("modal-holder");
+  if (holder && holder.firstChild) return true;
+  var ae = document.activeElement;
+  if (ae && (ae.tagName==="INPUT" || ae.tagName==="SELECT" || ae.tagName==="TEXTAREA")) return true;
+  return false;
+}
+function loadAll(force){
+  if (!force && isUserEntering()) return;
   state.loading = true;
   apiGet().then(function(res){
     state.loading = false;
@@ -271,7 +291,7 @@ function renderShell(){
             ]),
             h("div", {class:"flex items-center gap-2 flex-wrap justify-end"}, [
               h("span", {id:"status-pill", class:"text-xs font-bold px-3 py-1.5 rounded-full whitespace-nowrap", style:"background:#fff; color:var(--sage-dark)"}, ["Connecting…"]),
-              h("button", {type:"button", class:"btn-ghost text-xs font-bold px-3 py-1.5 rounded-full", style:"background:#fff", onclick:function(){ loadAll(); }}, ["Refresh"])
+              h("button", {type:"button", class:"btn-ghost text-xs font-bold px-3 py-1.5 rounded-full", style:"background:#fff", onclick:function(){ loadAll(true); }}, ["Refresh"])
             ])
           ]),
           h("div", {class:"tabs-wrap"}, [
@@ -328,7 +348,7 @@ function renderCurrentView(){
       view.appendChild(h("div", {class:"card p-6 mb-5"}, [
         h("div", {class:"font-black mb-1", style:"color:var(--rose)"}, ["Couldn't load data"]),
         h("div", {class:"text-sm", style:"color:var(--ink-soft)"}, [state.lastError]),
-        h("button", {type:"button", class:"btn-primary px-4 py-2 rounded-lg font-bold mt-3", onclick:function(){ loadAll(); }}, ["Try again"])
+        h("button", {type:"button", class:"btn-primary px-4 py-2 rounded-lg font-bold mt-3", onclick:function(){ loadAll(true); }}, ["Try again"])
       ]));
     }
     if (key === "dashboard") renderDashboard(view);
@@ -432,7 +452,7 @@ function drawCharts(mb, me){
   if (incEl){
     state.charts.income = new Chart(incEl, {
       type:"doughnut",
-      data:{ labels: incLabels.map(function(k){ return SESSION_TYPES[k]||k; }),
+      data:{ labels: incLabels.map(function(k){ return sessionTypeLabel(k); }),
              datasets:[{ data: incLabels.map(function(k){ return incByType[k]; }), backgroundColor: CAT_COLORS }] },
       options:{ plugins:{ legend:{ position:"bottom", labels:{ boxWidth:12, font:{size:11} } } }, maintainAspectRatio:false }
     });
@@ -492,7 +512,7 @@ function txTable(rows, showEdit){
   rows.forEach(function(r){
     var isIncome = r._type === "income";
     var detail = isIncome
-      ? (SESSION_TYPES[r.sessionType]||r.sessionType) + (r.notes ? " — " + r.notes : "") + (r.paymentStatus==="pending" ? " (pending)" : "")
+      ? sessionTypeLabel(r.sessionType) + (r.notes ? " — " + r.notes : "") + (r.paymentStatus==="pending" ? " (pending)" : "")
       : (EXPENSE_CATS[r.category]||r.category) + (r.description ? " — " + r.description : "");
     var actions = h("div", {class:"flex gap-2 justify-end"}, []);
     if (showEdit){
@@ -556,7 +576,7 @@ function exportCsv(filterMonth, filterType){
   rows.sort(function(a,b){ return (a.date||"").localeCompare(b.date||""); });
   var lines = ["Date,Type,Name,Category/Session,Detail,Amount,Payment Status"];
   rows.forEach(function(r){
-    var cat = r._type==="income" ? (SESSION_TYPES[r.sessionType]||r.sessionType) : (EXPENSE_CATS[r.category]||r.category);
+    var cat = r._type==="income" ? sessionTypeLabel(r.sessionType) : (EXPENSE_CATS[r.category]||r.category);
     var name = (r._type==="income" ? (r.name||"") : "").replace(/"/g,'""');
     var detail = (r._type==="income" ? (r.notes||"") : (r.description||"")).replace(/"/g,'""');
     lines.push([r.date, r._type, '"'+name+'"', cat, '"'+detail+'"', r.amount, r.paymentStatus||""].join(","));
@@ -602,7 +622,7 @@ function renderAddBooking(view){
 
   var typeSelect = h("select", {class:"card px-3 py-2 w-full", onchange:function(e){
     if (state.rates[e.target.value]) amountInput.value = state.rates[e.target.value];
-  }}, Object.keys(SESSION_TYPES).map(function(k){ return h("option", {value:k}, [SESSION_TYPES[k]]); }));
+  }}, activeSessionTypeKeys().map(function(k){ return h("option", {value:k}, [sessionTypeLabel(k)]); }));
   if (state.rates[typeSelect.value]) amountInput.value = state.rates[typeSelect.value];
 
   var form = h("div", {class:"card p-6 max-w-xl space-y-4"}, [
@@ -677,6 +697,46 @@ function renderProfit(view){
 }
 
 /* ---------------- settings ---------------- */
+function buildRatesCard(container, localRates, order){
+  clear(container);
+  container.appendChild(h("div", {class:"font-black mb-1"}, ["Session Types & Rates"]));
+  container.appendChild(h("p", {class:"text-xs mb-3", style:"color:var(--ink-soft)"}, ["These are the Type choices on the Booking form, with the amount each pre-fills. Add a new session type below, or remove one you no longer offer."]));
+
+  var rowsWrap = h("div", {class:"space-y-3 mb-3"});
+  container.appendChild(rowsWrap);
+
+  order.forEach(function(k){
+    var rateInp = h("input", {type:"number", min:"0", step:"1", class:"card px-3 py-2 w-full", value: localRates[k]===""||localRates[k]==null ? "" : localRates[k], placeholder:"₹ per session", oninput:function(e){ localRates[k] = e.target.value; }});
+    rowsWrap.appendChild(h("div", {class:"flex items-end gap-2"}, [
+      h("div", {class:"flex-1"}, [field(sessionTypeLabel(k), rateInp)]),
+      h("button", {type:"button", title:"Remove this session type", class:"btn-ghost px-3 rounded-lg font-bold", style:"color:var(--rose); align-self:flex-end; height:42px;", onclick:function(){
+        delete localRates[k];
+        buildRatesCard(container, localRates, order.filter(function(x){ return x!==k; }));
+      }}, ["✕"])
+    ]));
+  });
+
+  var newNameInput = h("input", {type:"text", class:"card px-3 py-2 w-full", placeholder:"e.g. Group Therapy"});
+  var newRateInput = h("input", {type:"number", min:"0", step:"1", class:"card px-3 py-2 w-full", placeholder:"₹ per session"});
+  container.appendChild(h("div", {class:"flex items-end gap-2 pt-3 mb-4", style:"border-top:1px dashed var(--line)"}, [
+    h("div", {class:"flex-1"}, [field("New Session Type", newNameInput)]),
+    h("div", {style:"width:110px"}, [field("Rate", newRateInput)]),
+    h("button", {type:"button", class:"btn-ghost px-3 rounded-lg font-bold", style:"align-self:flex-end; height:42px;", onclick:function(){
+      var name = (newNameInput.value||"").trim();
+      if (!name){ toast("Enter a name for the new session type.", "error"); return; }
+      if (localRates.hasOwnProperty(name)){ toast("That session type already exists.", "error"); return; }
+      localRates[name] = newRateInput.value||"";
+      buildRatesCard(container, localRates, order.concat([name]));
+    }}, ["+ Add"])
+  ]));
+
+  container.appendChild(h("button", {type:"button", class:"btn-primary px-5 py-2.5 rounded-lg font-bold w-full sm:w-auto", onclick:function(){
+    var rates = {};
+    order.forEach(function(k){ rates[k] = Number(localRates[k])||0; });
+    saveRates(rates);
+  }}, ["Save Changes"]));
+}
+
 function renderSettings(view){
   view.appendChild(h("h1", {class:"text-xl font-black mb-5"}, ["Settings"]));
 
@@ -688,28 +748,20 @@ function renderSettings(view){
     h("button", {type:"button", class:"btn-primary px-5 py-2.5 rounded-lg font-bold w-full sm:w-auto", onclick:function(){ setLoggerName(nameInput.value||""); toast("Saved."); }}, ["Save Name"])
   ]));
 
-  var rateInputs = {};
-  var rateFields = Object.keys(SESSION_TYPES).map(function(k){
-    var inp = h("input", {type:"number", min:"0", step:"1", class:"card px-3 py-2 w-full", value: state.rates[k]||"", placeholder:"₹ per session"});
-    rateInputs[k] = inp;
-    return field(SESSION_TYPES[k], inp);
-  });
-  var rateCard = h("div", {class:"card p-6 max-w-xl space-y-4"}, [
-    h("div", {class:"font-black mb-1"}, ["Default Session Rates"]),
-    h("p", {class:"text-xs mb-3", style:"color:var(--ink-soft)"}, ["Used to pre-fill the amount when adding a booking. You can still override the amount per booking."])
-  ].concat(rateFields).concat([
-    h("button", {type:"button", class:"btn-primary px-5 py-2.5 rounded-lg font-bold w-full sm:w-auto", onclick:function(){
-      var rates = {};
-      Object.keys(rateInputs).forEach(function(k){ rates[k] = Number(rateInputs[k].value)||0; });
-      saveRates(rates);
-    }}, ["Save Rates"])
-  ]));
-  view.appendChild(rateCard);
+  var rateCardOuter = h("div", {class:"card p-6 max-w-xl"});
+  view.appendChild(rateCardOuter);
+  var initialRates = Object.assign({}, state.rates);
+  var initialOrder = Object.keys(initialRates);
+  if (!initialOrder.length){
+    initialOrder = Object.keys(SESSION_TYPES);
+    initialOrder.forEach(function(k){ initialRates[k] = ""; });
+  }
+  buildRatesCard(rateCardOuter, initialRates, initialOrder);
 
   view.appendChild(h("div", {class:"card p-6 max-w-xl mt-5"}, [
     h("div", {class:"font-black mb-2"}, ["Sharing"]),
     h("p", {class:"text-sm", style:"color:var(--ink-soft)"}, [
-      "This app is hosted on your Google Apps Script link — just share that same web address with Adhila and staff and bookmark it on your phone's home screen. Everyone who opens it sees the same live data. Data syncs automatically every 20 seconds, or tap Refresh at the top any time."
+      "This app is hosted at your GitHub Pages link — just share that same web address with Adhila and staff, or have them tap Install from their phone's browser menu. Everyone who opens it sees the same live data. Data syncs automatically in the background (it pauses while someone is mid-entry on a form so it never wipes what you're typing), or tap Refresh at the top any time."
     ])
   ]));
 }
@@ -743,7 +795,9 @@ function openEditModal(row, isIncome){
   var fields, saveBtn;
   if (isIncome){
     var nameInputEdit = h("input", {type:"text", class:"card px-3 py-2 w-full", value:row.name||""});
-    var typeSelect = h("select", {class:"card px-3 py-2 w-full"}, Object.keys(SESSION_TYPES).map(function(k){ return h("option", {value:k, selected:k===row.sessionType}, [SESSION_TYPES[k]]); }));
+    var typeKeys = activeSessionTypeKeys();
+    if (row.sessionType && typeKeys.indexOf(row.sessionType)===-1) typeKeys = typeKeys.concat([row.sessionType]);
+    var typeSelect = h("select", {class:"card px-3 py-2 w-full"}, typeKeys.map(function(k){ return h("option", {value:k, selected:k===row.sessionType}, [sessionTypeLabel(k)]); }));
     var statusSelect = h("select", {class:"card px-3 py-2 w-full"}, [
       h("option", {value:"paid", selected:row.paymentStatus==="paid"}, ["Paid"]),
       h("option", {value:"pending", selected:row.paymentStatus==="pending"}, ["Pending"])
@@ -777,8 +831,8 @@ function init(){
   renderShell();
   renderCurrentView();
   window.addEventListener("hashchange", route);
-  loadAll();
-  setInterval(loadAll, AUTO_REFRESH_MS);
+  loadAll(true);
+  setInterval(function(){ loadAll(false); }, AUTO_REFRESH_MS);
 }
 
 if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
