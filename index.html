@@ -95,18 +95,23 @@ var state = {
   bookings:[], expenses:[], rates:{},
   bookingsLoaded:false, expensesLoaded:false,
   loading:false, lastError:null, lastSynced:null,
-  currentMonth: monthKey(new Date()),
+  currentMonth: "all",
   charts:{}
 };
 
 /* ---------------- helpers ---------------- */
 function monthKey(d){ return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0"); }
 function monthLabel(key){
+  if (key === "all") return "All Time";
   var parts = key.split("-").map(Number);
   var d = new Date(parts[0], parts[1]-1, 1);
   return d.toLocaleString("en-IN", {month:"long", year:"numeric"});
 }
 function txMonth(dateStr){ return (dateStr||"").slice(0,7); }
+function filterByMonth(arr){
+  if (state.currentMonth === "all") return arr.slice();
+  return arr.filter(function(t){ return txMonth(t.date)===state.currentMonth; });
+}
 function fmtMoney(n){
   n = Number(n)||0;
   return "₹" + Math.round(n).toLocaleString("en-IN");
@@ -371,15 +376,15 @@ function renderCurrentView(){
 function allMonths(){
   var set = {};
   state.bookings.concat(state.expenses).forEach(function(t){ set[txMonth(t.date)] = true; });
-  set[state.currentMonth] = true;
+  if (state.currentMonth !== "all") set[state.currentMonth] = true;
   set[monthKey(new Date())] = true;
-  return Object.keys(set).sort().reverse();
+  return ["all"].concat(Object.keys(set).sort().reverse());
 }
 
 function renderDashboard(view){
   var months = allMonths();
-  var mb = state.bookings.filter(function(b){ return txMonth(b.date)===state.currentMonth; });
-  var me = state.expenses.filter(function(e){ return txMonth(e.date)===state.currentMonth; });
+  var mb = filterByMonth(state.bookings);
+  var me = filterByMonth(state.expenses);
   var totalIncome = mb.reduce(function(s,b){ return s+Number(b.amount||0); }, 0);
   var totalExpense = me.reduce(function(s,e){ return s+Number(e.amount||0); }, 0);
   var net = totalIncome - totalExpense;
@@ -471,7 +476,7 @@ function drawCharts(mb, me){
     });
   }
 
-  var months = monthsBack(state.currentMonth, 6);
+  var months = monthsBack(state.currentMonth==="all" ? monthKey(new Date()) : state.currentMonth, 6);
   var incSeries = months.map(function(m){ return state.bookings.filter(function(b){ return txMonth(b.date)===m; }).reduce(function(s,b){ return s+Number(b.amount||0); },0); });
   var expSeries = months.map(function(m){ return state.expenses.filter(function(e){ return txMonth(e.date)===m; }).reduce(function(s,e){ return s+Number(e.amount||0); },0); });
   var netSeries = months.map(function(m,i){ return incSeries[i]-expSeries[i]; });
@@ -539,7 +544,7 @@ function renderTransactions(view){
   var filterType = "all";
 
   var monthSel = h("select", {class:"card px-3 py-2 text-sm font-bold flex-1 sm:flex-none min-w-[130px]", onchange:function(e){ filterMonth = e.target.value; refresh(); }},
-    [h("option", {value:"all"}, ["All months"])].concat(months.map(function(m){ return h("option", {value:m, selected:m===filterMonth}, [monthLabel(m)]); }))
+    months.map(function(m){ return h("option", {value:m, selected:m===filterMonth}, [m==="all" ? "All months" : monthLabel(m)]); })
   );
   var typeSel = h("select", {class:"card px-3 py-2 text-sm font-bold flex-1 sm:flex-none min-w-[150px]", onchange:function(e){ filterType = e.target.value; refresh(); }}, [
     h("option", {value:"all"}, ["Income & Expenses"]),
@@ -669,8 +674,8 @@ function field(label, input){
 /* ---------------- profit split ---------------- */
 function renderProfit(view){
   var months = allMonths();
-  var mb = state.bookings.filter(function(b){ return txMonth(b.date)===state.currentMonth; });
-  var me = state.expenses.filter(function(e){ return txMonth(e.date)===state.currentMonth; });
+  var mb = filterByMonth(state.bookings);
+  var me = filterByMonth(state.expenses);
   var totalExpense = me.reduce(function(s,e){ return s+Number(e.amount||0); }, 0);
   var paidIncome = mb.filter(function(b){ return b.paymentStatus==="paid"; }).reduce(function(s,b){ return s+Number(b.amount||0); }, 0);
   var splitNet = paidIncome - totalExpense;
@@ -692,7 +697,7 @@ function renderProfit(view){
     statCard("Adhila (40%)", fmtMoney(adhilaShare), splitNet>=0 ? "Share of profit" : "Share of loss", splitNet>=0 ? "var(--sage-dark)" : "var(--rose)")
   ]));
   if (paidIncome === 0 && totalExpense === 0){
-    view.appendChild(h("p", {class:"text-sm mt-4", style:"color:var(--ink-soft)"}, ["No paid bookings or expenses logged for this month yet."]));
+    view.appendChild(h("p", {class:"text-sm mt-4", style:"color:var(--ink-soft)"}, [state.currentMonth==="all" ? "No paid bookings or expenses logged yet." : "No paid bookings or expenses logged for this month yet."]));
   }
 }
 
